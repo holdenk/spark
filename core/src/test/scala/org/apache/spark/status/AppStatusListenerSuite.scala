@@ -2210,6 +2210,57 @@ abstract class AppStatusListenerSuite extends SparkFunSuite with BeforeAndAfter 
     assert(appStore.executorSummary(execId).totalDuration === speculativeTask.duration)
   }
 
+  test("SPARK-63473: NUL characters in task strings should not break task end accounting") {
+    val listener = new AppStatusListener(store, conf, true)
+    val appStore = new AppStatusStore(store)
+
+    listener.onExecutorAdded(createExecutorAddedEvent(1))
+    val stage = new StageInfo(1, 0, "stage", 2, Nil, Nil, "details",
+      resourceProfileId = ResourceProfile.DEFAULT_RESOURCE_PROFILE_ID)
+    listener.onJobStart(SparkListenerJobStart(1, time, Seq(stage), null))
+
+    time += 1
+    stage.submissionTime = Some(time)
+    listener.onStageSubmitted(SparkListenerStageSubmitted(stage, new Properties()))
+
+    val tasks = createTasks(2, Array("1"))
+    tasks.foreach { task =>
+      listener.onTaskStart(SparkListenerTaskStart(stage.stageId, stage.attemptNumber(), task))
+    }
+
+    // The disk-based stores reject NUL in an indexed string, and both the error message and the
+    // first accumulator of a task are indexed.
+    time += 1
+    val failure = new ExceptionFailure(new RuntimeException("bad\u0000record"), Nil)
+    tasks(0).markFinished(TaskState.FAILED, time)
+    listener.onTaskEnd(SparkListenerTaskEnd(stage.stageId, stage.attemptNumber(), "taskType",
+      failure, tasks(0), new ExecutorMetrics, null))
+
+    val accum = AccumulableInfo(1L, Some("acc"), Some("up\u0000date"), Some("val\u0000ue"),
+      internal = false, countFailedValues = false)
+    tasks(1).setAccumulables(Seq(accum))
+    tasks(1).markFinished(TaskState.FINISHED, time)
+    listener.onTaskEnd(SparkListenerTaskEnd(stage.stageId, stage.attemptNumber(), "taskType",
+      Success, tasks(1), new ExecutorMetrics, null))
+
+    assert(appStore.executorSummary("1").activeTasks === 0)
+
+    // Only the index is sanitized. The strings shown to users are unchanged.
+    check[TaskDataWrapper](tasks(0).taskId) { task =>
+      assert(task.errorMessage === Some(failure.toErrorString))
+    }
+    check[TaskDataWrapper](tasks(1).taskId) { task =>
+      assert(task.accumulatorUpdates.map(_.value) === Seq("val\u0000ue"))
+    }
+
+    // Both tasks can still be found through the indices.
+    Seq(TaskIndexNames.ERROR, TaskIndexNames.ACCUMULATORS).foreach { index =>
+      val ids = KVUtils.mapToSeq(
+        store.view(classOf[TaskDataWrapper]).parent(key(stage)).index(index))(_.taskId.toLong)
+      assert(ids.toSet === tasks.map(_.taskId).toSet)
+    }
+  }
+
   test("SPARK-41683: Should correctly calculate numActiveStages if some stages are not submitted") {
     val stage1 = new StageInfo( 0, 0, "stage1", 0, Seq.empty, Seq.empty, "", resourceProfileId = 0)
     val stage2 = new StageInfo( 1, 0, "stage2", 0, Seq.empty, Seq.empty, "", resourceProfileId = 0)

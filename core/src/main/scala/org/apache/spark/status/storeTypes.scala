@@ -394,7 +394,7 @@ private[spark] class TaskDataWrapper(
   private def accumulators: String = {
     if (accumulatorUpdates.nonEmpty) {
       val acc = accumulatorUpdates.head
-      s"${acc.name}:${acc.value}"
+      toIndexString(s"${acc.name}:${acc.value}")
     } else {
       ""
     }
@@ -419,10 +419,17 @@ private[spark] class TaskDataWrapper(
   }
 
   @JsonIgnore @KVIndex(value = TaskIndexNames.ERROR, parent = TaskIndexNames.STAGE)
-  private def error: String = if (errorMessage.isDefined) errorMessage.get else ""
+  private def error: String = errorMessage.map(toIndexString).getOrElse("")
 
   @JsonIgnore @KVIndex(value = TaskIndexNames.COMPLETION_TIME, parent = TaskIndexNames.STAGE)
   private def completionTime: Long = launchTime + duration
+
+  /**
+   * The disk-based stores use NUL as the key separator and reject it in indexed strings, but error
+   * messages and accumulators can contain any character. Replace it with the next character, which
+   * keeps the sort order. This only affects the index, not the values shown to users.
+   */
+  private def toIndexString(value: String): String = value.replace('\u0000', '\u0001')
 }
 
 private[spark] class RDDStorageInfoWrapper(val info: RDDStorageInfo) {
