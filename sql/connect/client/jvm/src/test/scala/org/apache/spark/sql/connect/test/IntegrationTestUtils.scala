@@ -71,9 +71,11 @@ object IntegrationTestUtils {
       // "spark.connect.grpc.interceptor.classes=" +
       //  "org.apache.spark.sql.connect.service.LoggingInterceptor",
 
-      // Redirect server log into console
+      // Redirect server log into console, and give the server threads the same stack size as the
+      // test JVMs. The server transforms nested relations recursively, so with the JVM default
+      // (1 MB on x64) the deeply nested plan of "spark deep recursion" can overflow the stack.
       "--conf",
-      s"spark.driver.extraJavaOptions=-Dlog4j.configurationFile=$log4j2")
+      s"spark.driver.extraJavaOptions=-Xss4m -Dlog4j.configurationFile=$log4j2")
   }
 
   // Log server start stop debug info into console
